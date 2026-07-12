@@ -15,7 +15,7 @@ services:
       
       # Required: Set your proxy API key
       # You can also use .env file (see env_file below)
-      - PROXY_API_KEY=${PROXY_API_KEY:-my-super-secret-password-123}
+      - PROXY_API_KEY=${PROXY_API_KEY}
       
       # Authentication (choose one method)
       # Option 1: Refresh token
@@ -49,13 +49,24 @@ services:
       
       # Mount kiro-cli database (if using KIRO_CLI_DB_FILE)
       # Uncomment and adjust path as needed:
-      # - ~/.local/share/kiro-cli:/home/kiro/.local/share/kiro-cli  # Linux/macOS
+      - ~/.local/share/kiro-cli:/home/kiro/.local/share/kiro-cli  # Linux/macOS
       
       # Mount debug logs directory (optional, for debugging)
       - ./debug_logs:/app/debug_logs
     
     restart: unless-stopped
-    
+
+    # Bypass the host's systemd-resolved stub (127.0.0.53), which can stall
+    # for a window after suspend/resume or reboot while network interfaces
+    # are rebuilt. Point straight at public resolvers instead, with a short
+    # timeout so lookups fail fast and retry rather than hanging.
+    dns:
+      - 1.1.1.1
+      - 8.8.8.8
+    dns_opt:
+      - "timeout:2"
+      - "attempts:3"
+
     # Health check
     healthcheck:
       test: ["CMD", "python", "-c", "import httpx; httpx.get('http://localhost:8000/health', timeout=5)"]

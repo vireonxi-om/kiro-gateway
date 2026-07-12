@@ -26,9 +26,11 @@ Loads environment variables and provides typed access to them.
 
 import os
 import re
+import json
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from dotenv import load_dotenv
+from loguru import logger
 
 # Load environment variables
 load_dotenv()
@@ -196,12 +198,24 @@ TOKEN_REFRESH_THRESHOLD: int = 600
 # Retry Configuration
 # ==================================================================================================
 
-# Maximum number of retry attempts on errors
-MAX_RETRIES: int = 3
+# Maximum number of concurrent in-flight requests to the Kiro backend on this
+# account/token. Multiple independent clients (e.g. Hermes + OpenClaw) sharing
+# one gateway/token can otherwise fire simultaneous requests, which looks like
+# shared-credential abuse to backend anti-abuse systems. Serializing keeps a
+# single account's traffic pattern closer to what one real IDE session sends.
+# Default: 1 (fully serialized). Raise only if you accept the higher ban risk.
+KIRO_MAX_CONCURRENT_REQUESTS: int = int(os.getenv("KIRO_MAX_CONCURRENT_REQUESTS", "1"))
+
+# Maximum number of retry attempts on errors (403 refresh, network errors, etc.)
+# Lowered default 3 -> configurable via env; keep conservative to avoid hammering
+# the Kiro backend with retries, which is a common trigger for account flags/bans.
+# Default: 2 (was 3)
+MAX_RETRIES: int = int(os.getenv("MAX_RETRIES", "2"))
 
 # Base delay between attempts (seconds)
 # Uses exponential backoff: delay * (2 ** attempt)
-BASE_RETRY_DELAY: float = 1.0
+# Default: 2.0 (was 1.0) - more conservative spacing between retries
+BASE_RETRY_DELAY: float = float(os.getenv("BASE_RETRY_DELAY", "2.0"))
 
 # ==================================================================================================
 # Hidden Models Configuration
@@ -278,6 +292,8 @@ FALLBACK_MODELS: List[Dict[str, str]] = [
     {"modelId": "claude-sonnet-4"},
     {"modelId": "claude-sonnet-4.5"},
     {"modelId": "claude-sonnet-4.6"},
+    {"modelId": "claude-sonnet-5"},
+    {"modelId": "claude-opus-4.8"},
     {"modelId": "claude-haiku-4.5"},
     {"modelId": "claude-opus-4.5"},
     {"modelId": "claude-opus-4.6"},
@@ -296,8 +312,77 @@ FALLBACK_MODELS: List[Dict[str, str]] = [
 # Model cache TTL in seconds (1 hour)
 MODEL_CACHE_TTL: int = 3600
 
-# Default maximum number of input tokens
-DEFAULT_MAX_INPUT_TOKENS: int = 200000
+# Default maximum number of input tokens.
+# Used for token-usage estimation (context_usage_percentage * max_input_tokens)
+# when the upstream model limit is unknown. NOT an enforced cap - requests are
+# passed through to Kiro regardless of this value.
+# Configurable via env (DEFAULT_MAX_INPUT_TOKENS) so larger context windows
+# (e.g. 1M on Kiro) are accounted for accurately on the runtime.kiro.dev
+# endpoint, which does not expose /ListAvailableModels tokenLimits.
+DEFAULT_MAX_INPUT_TOKENS: int = int(os.getenv("DEFAULT_MAX_INPUT_TOKENS", "200000"))
+
+
+def _parse_model_context_overrides() -> Dict[str, int]:
+    """
+    Parse per-model context window overrides from the environment.
+
+    These overrides take precedence over both the cached upstream value (from
+    /ListAvailableModels) and DEFAULT_MAX_INPUT_TOKENS. They let users declare a
+    model's real context window when the gateway cannot discover it - most
+    notably on the runtime.kiro.dev endpoint, where Kiro may grant a 1M window
+    but provides no token limits to read.
+
+    Accepted format (env var MODEL_CONTEXT_WINDOWS), JSON object mapping a Kiro
+    model id to its max input tokens:
+
+        MODEL_CONTEXT_WINDOWS='{"claude-sonnet-4.6": 1000000}'
+
+    Returns:
+        Mapping of model id -> max input tokens. Empty dict if unset or invalid.
+    """
+    raw = os.getenv("MODEL_CONTEXT_WINDOWS")
+    if not raw:
+        return {}
+
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        logger.warning(
+            "MODEL_CONTEXT_WINDOWS is not valid JSON; ignoring. "
+            'Expected e.g. {"claude-sonnet-4.6": 1000000}'
+        )
+        return {}
+
+    if not isinstance(parsed, dict):
+        logger.warning(
+            "MODEL_CONTEXT_WINDOWS must be a JSON object mapping model id -> int; ignoring."
+        )
+        return {}
+
+    overrides: Dict[str, int] = {}
+    for model_id, value in parsed.items():
+        try:
+            tokens = int(value)
+        except (TypeError, ValueError):
+            logger.warning(
+                f"MODEL_CONTEXT_WINDOWS: ignoring non-integer limit for '{model_id}': {value!r}"
+            )
+            continue
+        if tokens <= 0:
+            logger.warning(
+                f"MODEL_CONTEXT_WINDOWS: ignoring non-positive limit for '{model_id}': {tokens}"
+            )
+            continue
+        overrides[str(model_id)] = tokens
+
+    if overrides:
+        logger.info(f"Loaded {len(overrides)} model context window override(s) from env")
+
+    return overrides
+
+
+# Per-model context window overrides (highest precedence). See helper above.
+MODEL_CONTEXT_WINDOWS: Dict[str, int] = _parse_model_context_overrides()
 
 # ==================================================================================================
 # Tool Description Handling (Kiro API Limitations)

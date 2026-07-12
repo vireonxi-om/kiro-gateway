@@ -38,10 +38,23 @@ import httpx
 from fastapi import HTTPException
 from loguru import logger
 
-from kiro.config import MAX_RETRIES, BASE_RETRY_DELAY, FIRST_TOKEN_MAX_RETRIES, STREAMING_READ_TIMEOUT
+from kiro.config import (
+    MAX_RETRIES,
+    BASE_RETRY_DELAY,
+    FIRST_TOKEN_MAX_RETRIES,
+    STREAMING_READ_TIMEOUT,
+    KIRO_MAX_CONCURRENT_REQUESTS,
+)
 from kiro.auth import KiroAuthManager
 from kiro.utils import get_kiro_headers
 from kiro.network_errors import classify_network_error, get_short_error_message, NetworkErrorInfo
+
+# Process-wide semaphore bounding concurrent in-flight requests to the Kiro
+# backend, regardless of which client (Hermes, OpenClaw, etc.) issued them.
+# Shared at module level so every KiroHttpClient instance in this process
+# respects the same account-wide concurrency ceiling. See
+# KIRO_MAX_CONCURRENT_REQUESTS in kiro/config.py for rationale.
+_kiro_request_semaphore = asyncio.Semaphore(KIRO_MAX_CONCURRENT_REQUESTS)
 
 
 class KiroHttpClient:
@@ -199,6 +212,32 @@ class KiroHttpClient:
         
         Raises:
             HTTPException: On failure after all attempts (502/504)
+        """
+        # Serialize access to the Kiro backend across all requests in this
+        # process (see _kiro_request_semaphore above), so this account's
+        # request-initiation pattern looks like a single active session
+        # instead of multiple independent clients bursting requests at once.
+        # NOTE: the semaphore is held only until this call returns (i.e.
+        # until the response/stream object is obtained and any 403/429/5xx
+        # retries here are exhausted) - it does NOT hold for the lifetime of
+        # a streamed SSE response consumed later by the caller. That means
+        # two callers can still have streaming responses draining in
+        # parallel; this only prevents them from firing simultaneous *new*
+        # requests/retries at the backend. Raise KIRO_MAX_CONCURRENT_REQUESTS
+        # if even this narrower serialization isn't worth the queuing delay.
+        async with _kiro_request_semaphore:
+            return await self._request_with_retry_locked(method, url, json_data, params, stream)
+
+    async def _request_with_retry_locked(
+        self,
+        method: str,
+        url: str,
+        json_data: Optional[dict] = None,
+        params: Optional[dict] = None,
+        stream: bool = False
+    ) -> httpx.Response:
+        """Inner implementation of request_with_retry, called while holding
+        _kiro_request_semaphore. See request_with_retry for the public contract.
         """
         # Determine the number of retry attempts
         # FIRST_TOKEN_TIMEOUT is used in streaming_openai.py, not here

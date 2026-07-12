@@ -426,6 +426,44 @@ def extract_thinking_config_from_anthropic(request: AnthropicMessagesRequest) ->
     return ThinkingConfig(enabled=True, budget_tokens=None)
 
 
+def separate_inline_system_messages(
+    messages: List[AnthropicMessage],
+) -> tuple:
+    """
+    Separates inline ``system`` role messages from conversation turns.
+
+    Some clients (notably Claude Code) inject messages with ``role == "system"``
+    directly into the ``messages`` array (e.g. SessionStart hook context), even
+    though the Anthropic spec keeps ``system`` as a separate top-level field.
+    Without this, such requests hit a 422 validation error since "system" was
+    not an accepted message role.
+
+    To stay consistent with the OpenAI adapter (which extracts all ``system``
+    messages into the system prompt), we peel these inline system messages out
+    here and return their text so the caller can merge it into the system
+    prompt. This keeps system instructions out of the conversation history and
+    avoids turning them into ``user`` turns.
+
+    Args:
+        messages: List of Anthropic messages (possibly containing inline system)
+
+    Returns:
+        Tuple of:
+        - List of extracted system text fragments, in original order
+        - List of remaining conversation messages (user/assistant only)
+    """
+    inline_system_parts: List[str] = []
+    conversation_messages: List[AnthropicMessage] = []
+
+    for msg in messages:
+        if msg.role == "system":
+            inline_system_parts.append(convert_anthropic_content_to_text(msg.content))
+        else:
+            conversation_messages.append(msg)
+
+    return inline_system_parts, conversation_messages
+
+
 def anthropic_to_kiro(
     request: AnthropicMessagesRequest, conversation_id: str, profile_arn: str
 ) -> dict:
@@ -450,8 +488,16 @@ def anthropic_to_kiro(
     Raises:
         ValueError: If there are no messages to send
     """
+    # Separate inline system messages (e.g. Claude Code hook context) from the
+    # actual conversation turns before conversion. This mirrors the OpenAI
+    # adapter's behavior and avoids a 422 on Anthropic's role enum, since Kiro
+    # only expects user/assistant turns in the conversation history.
+    inline_system_parts, conversation_only_messages = separate_inline_system_messages(
+        request.messages
+    )
+
     # Convert messages to unified format
-    unified_messages = convert_anthropic_messages(request.messages)
+    unified_messages = convert_anthropic_messages(conversation_only_messages)
 
     # Convert tools to unified format
     unified_tools = convert_anthropic_tools(request.tools)
@@ -459,6 +505,13 @@ def anthropic_to_kiro(
     # System prompt is already separate in Anthropic format!
     # It can be a string or list of content blocks (for prompt caching)
     system_prompt = extract_system_prompt(request.system)
+
+    # Merge any inline system messages (Claude Code hook context, etc.) after
+    # the top-level system field so ordering matches the original conversation.
+    if inline_system_parts:
+        merged_inline = "\n".join(part for part in inline_system_parts if part)
+        if merged_inline:
+            system_prompt = f"{system_prompt}\n{merged_inline}" if system_prompt else merged_inline
 
     # Get model ID for Kiro API (normalizes + resolves hidden models)
     # Pass-through principle: we normalize and send to Kiro, Kiro decides if valid

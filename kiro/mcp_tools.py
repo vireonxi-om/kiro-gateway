@@ -161,7 +161,19 @@ async def call_kiro_mcp_api(
             response = await client.post(mcp_url, json=mcp_request, headers=headers)
             
             if response.status_code != 200:
-                logger.error(f"MCP API error: {response.status_code}")
+                try:
+                    error_body = response.text
+                except Exception:
+                    error_body = "<unreadable response body>"
+                logger.error(f"MCP API error: {response.status_code} - body: {error_body}")
+                try:
+                    if debug_logger:
+                        debug_logger.log_raw_chunk(
+                            f"[MCP ERROR RESPONSE] status={response.status_code}\n".encode('utf-8')
+                            + error_body.encode('utf-8', errors='replace')
+                        )
+                except Exception as e:
+                    logger.warning(f"Failed to log MCP error response: {e}")
                 return None, None
             
             mcp_response = response.json()

@@ -183,11 +183,18 @@ class AnthropicMessage(BaseModel):
     Message in Anthropic format.
 
     Attributes:
-        role: Message role (user or assistant)
+        role: Message role (user, assistant, or system).
+            "system" is not part of the official Anthropic spec (system prompts
+            belong in the top-level `system` field) but some clients, notably
+            Claude Code, inject inline system-role messages into the messages
+            array (e.g. SessionStart hook context). We accept it here and merge
+            it into the system prompt in converters_anthropic.py, mirroring the
+            OpenAI adapter's behavior, instead of rejecting the request with a
+            422 validation error.
         content: Message content (string or list of content blocks)
     """
 
-    role: Literal["user", "assistant"]
+    role: Literal["user", "assistant", "system"]
     content: Union[str, List[ContentBlock]]
 
     model_config = {"extra": "allow"}
