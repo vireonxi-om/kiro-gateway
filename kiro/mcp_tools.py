@@ -41,6 +41,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from loguru import logger
 
 from kiro.tokenizer import count_message_tokens, count_tokens
+from kiro.utils import get_kiro_headers
+from kiro.config import PROFILE_ARN
 
 # Import debug_logger
 try:
@@ -136,23 +138,37 @@ async def call_kiro_mcp_api(
         }
     }
     
-    # Log MCP request
-    try:
-        mcp_request_json = json.dumps(mcp_request, ensure_ascii=False, indent=2).encode('utf-8')
-        if debug_logger:
-            debug_logger.log_raw_chunk(b"[MCP REQUEST]\n" + mcp_request_json)
-    except Exception as e:
-        logger.warning(f"Failed to log MCP request: {e}")
-    
     try:
         token = await auth_manager.get_access_token()
-        
-        # EXACT headers from architecture
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "x-amzn-codewhisperer-optout": "false",
-            "Content-Type": "application/json"
-        }
+
+        # profileArn is required by runtime.kiro.dev/mcp (issue #173).
+        # Resolve after get_access_token() since a token refresh may populate it.
+        profile_arn = auth_manager.profile_arn or PROFILE_ARN or ""
+        if not profile_arn:
+            # Token was still valid so no refresh happened — force one to get profileArn
+            token = await auth_manager.force_refresh()
+            profile_arn = auth_manager.profile_arn or PROFILE_ARN or ""
+        if profile_arn:
+            mcp_request["profileArn"] = profile_arn
+        else:
+            logger.warning(
+                "No profileArn available for MCP request. "
+                "Set PROFILE_ARN env or add profileArn to credentials."
+            )
+
+        # Log MCP request (after profileArn is resolved so the log reflects what's sent)
+        try:
+            mcp_request_json = json.dumps(mcp_request, ensure_ascii=False, indent=2).encode('utf-8')
+            if debug_logger:
+                debug_logger.log_raw_chunk(b"[MCP REQUEST]\n" + mcp_request_json)
+        except Exception as e:
+            logger.warning(f"Failed to log MCP request: {e}")
+
+        # Same headers as generateAssistantResponse, adjusted for JSON-RPC
+        headers = get_kiro_headers(auth_manager, token)
+        headers["Content-Type"] = "application/json"
+        headers.pop("x-amz-target", None)
+        headers["x-amzn-codewhisperer-optout"] = "false"
         
         mcp_url = f"{auth_manager.q_host}/mcp"
         logger.debug(f"Calling MCP API: {mcp_url}")
@@ -162,7 +178,7 @@ async def call_kiro_mcp_api(
             
             if response.status_code != 200:
                 try:
-                    error_body = response.text
+                    error_body = response.text[:500]
                 except Exception:
                     error_body = "<unreadable response body>"
                 logger.error(f"MCP API error: {response.status_code} - body: {error_body}")
