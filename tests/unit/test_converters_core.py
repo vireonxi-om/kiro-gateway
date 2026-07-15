@@ -5986,71 +5986,68 @@ class TestValidateToolNames:
             print(f"ERROR: Validation failed: {e}")
             raise AssertionError("64-character names should be accepted")
     
-    def test_rejects_65_character_name(self):
+    def test_truncates_65_character_name(self):
         """
-        What it does: Verifies that 65-character names are rejected.
-        Purpose: Ensure names exceeding limit are caught.
+        What it does: Verifies that 65-character names are truncated, not rejected.
+        Purpose: Ensure names exceeding limit are shortened in place and round-trip
+        via get_original_tool_name() (fix for PR #182 / issue: gateway used to
+        reject the whole request instead of truncating).
         """
         print("Setup: Tool with 65-character name...")
         name_65 = "a" * 65
         tools = [UnifiedTool(name=name_65, description="Test")]
-        
+
         print(f"Tool name length: {len(name_65)}")
-        print("Action: Validating tool names (should raise ValueError)...")
-        try:
-            from kiro.converters_core import validate_tool_names
-            validate_tool_names(tools)
-            print("ERROR: Validation passed but should have failed")
-            raise AssertionError("65-character names should be rejected")
-        except ValueError as e:
-            print(f"Validation correctly rejected: {str(e)[:100]}...")
-            assert "exceed Kiro API limit" in str(e)
-            assert name_65 in str(e)
-    
-    def test_rejects_very_long_tool_names(self):
+        print("Action: Validating (truncating) tool names...")
+        from kiro.converters_core import validate_tool_names, get_original_tool_name
+        validate_tool_names(tools)
+
+        print(f"Truncated name: {tools[0].name} (len={len(tools[0].name)})")
+        assert len(tools[0].name) <= 64
+        assert get_original_tool_name(tools[0].name) == name_65
+
+    def test_truncates_very_long_tool_names(self):
         """
-        What it does: Verifies that very long tool names are rejected.
-        Purpose: Ensure the validation works for extreme cases.
+        What it does: Verifies that very long tool names are truncated, not rejected.
+        Purpose: Ensure truncation works for extreme cases and restores correctly.
         """
         print("Setup: Tool with 100-character name...")
         name_100 = "mcp__GitHub__" + "a" * 87
         tools = [UnifiedTool(name=name_100, description="Test")]
-        
+
         print(f"Tool name length: {len(name_100)}")
-        print("Action: Validating tool names (should raise ValueError)...")
-        try:
-            from kiro.converters_core import validate_tool_names
-            validate_tool_names(tools)
-            raise AssertionError("Very long names should be rejected")
-        except ValueError as e:
-            print(f"Validation correctly rejected: {str(e)[:100]}...")
-            assert "exceed Kiro API limit" in str(e)
-            assert "100 characters" in str(e)
-    
-    def test_rejects_multiple_long_names(self):
+        print("Action: Validating (truncating) tool names...")
+        from kiro.converters_core import validate_tool_names, get_original_tool_name
+        validate_tool_names(tools)
+
+        assert len(tools[0].name) <= 64
+        assert get_original_tool_name(tools[0].name) == name_100
+
+    def test_truncates_multiple_long_names(self):
         """
-        What it does: Verifies that all long names are listed in error message.
-        Purpose: Ensure user sees all problematic tools at once.
+        What it does: Verifies that all long names are truncated independently and
+        the short one is left untouched.
+        Purpose: Ensure every problematic tool is fixed, not just the first.
         """
         print("Setup: Multiple tools with long names...")
+        name_a = "a" * 65
+        name_b = "b" * 70
         tools = [
-            UnifiedTool(name="a" * 65, description="Test 1"),
+            UnifiedTool(name=name_a, description="Test 1"),
             UnifiedTool(name="short", description="Test 2"),
-            UnifiedTool(name="b" * 70, description="Test 3")
+            UnifiedTool(name=name_b, description="Test 3")
         ]
-        
-        print("Action: Validating tool names (should raise ValueError)...")
-        try:
-            from kiro.converters_core import validate_tool_names
-            validate_tool_names(tools)
-            raise AssertionError("Should reject multiple long names")
-        except ValueError as e:
-            error_msg = str(e)
-            print(f"Error message: {error_msg[:200]}...")
-            
-            print("Checking that both long names are listed...")
-            assert "65 characters" in error_msg
-            assert "70 characters" in error_msg
+
+        print("Action: Validating (truncating) tool names...")
+        from kiro.converters_core import validate_tool_names, get_original_tool_name
+        validate_tool_names(tools)
+
+        print("Checking that both long names were truncated and short one untouched...")
+        assert len(tools[0].name) <= 64
+        assert len(tools[2].name) <= 64
+        assert tools[1].name == "short"
+        assert get_original_tool_name(tools[0].name) == name_a
+        assert get_original_tool_name(tools[2].name) == name_b
     
     def test_handles_none_tools(self):
         """
@@ -6084,31 +6081,35 @@ class TestValidateToolNames:
             print(f"ERROR: Unexpected exception: {e}")
             raise AssertionError("Empty list should be handled gracefully")
     
-    def test_error_message_includes_solution(self):
+    def test_long_name_is_truncated_deterministically(self):
         """
-        What it does: Verifies that error message includes solution guidance.
-        Purpose: Ensure user knows how to fix the problem.
+        What it does: Verifies that a long name is truncated (not rejected) and
+        the truncation is deterministic (same input -> same output).
+        Purpose: Ensure the fix (PR #182) shortens names instead of erroring,
+        and that repeated runs produce a stable/reproducible short name.
         """
         print("Setup: Tool with long name...")
-        tools = [UnifiedTool(name="mcp__GitHub__" + "a" * 60, description="Test")]
-        
-        print("Action: Validating tool names (should raise ValueError)...")
-        try:
-            from kiro.converters_core import validate_tool_names
-            validate_tool_names(tools)
-            raise AssertionError("Should reject long name")
-        except ValueError as e:
-            error_msg = str(e)
-            print(f"Error message: {error_msg[:300]}...")
-            
-            print("Checking that error message includes solution...")
-            assert "Solution:" in error_msg
-            assert "64 characters" in error_msg
-            assert "Example:" in error_msg
-    
+        long_name = "mcp__GitHub__" + "a" * 60
+        tools = [UnifiedTool(name=long_name, description="Test")]
+
+        print("Action: Validating (truncating) tool names...")
+        from kiro.converters_core import validate_tool_names, get_original_tool_name
+        validate_tool_names(tools)
+
+        short_name = tools[0].name
+        print(f"Truncated name: {short_name} (len={len(short_name)})")
+        assert len(short_name) <= 64
+        assert get_original_tool_name(short_name) == long_name
+
+        print("Checking determinism: truncating the same original name again yields the same short name...")
+        tools2 = [UnifiedTool(name=long_name, description="Test")]
+        validate_tool_names(tools2)
+        assert tools2[0].name == short_name
+
     def test_real_world_mcp_tool_names(self):
         """
-        What it does: Verifies rejection of real MCP tool names from Issue #41.
+        What it does: Verifies truncation of real MCP tool names from Issue #41,
+        and that each maps back to its original via get_original_tool_name().
         Purpose: Ensure the fix works for actual problematic tool names.
         """
         print("Setup: Real MCP tool names from Issue #41...")
@@ -6119,25 +6120,18 @@ class TestValidateToolNames:
         ]
         
         tools = [UnifiedTool(name=name, description="Test") for name in problematic_names]
-        
-        print("Action: Validating real MCP tool names (should raise ValueError)...")
-        try:
-            from kiro.converters_core import validate_tool_names
-            validate_tool_names(tools)
-            raise AssertionError("Should reject real MCP tool names")
-        except ValueError as e:
-            error_msg = str(e)
-            print(f"Error message length: {len(error_msg)} chars")
-            print(f"Error message: {error_msg[:400]}...")
-            
-            print("Checking that all problematic names are listed...")
-            for name in problematic_names:
-                assert name in error_msg, f"Tool name '{name}' should be in error message"
-            
-            print("Checking that character counts are shown...")
-            assert "68 characters" in error_msg
-            assert "71 characters" in error_msg
-            assert "74 characters" in error_msg
+
+        print("Action: Validating (truncating) real MCP tool names...")
+        from kiro.converters_core import validate_tool_names, get_original_tool_name
+        validate_tool_names(tools)
+
+        print("Checking that all names were truncated to <=64 chars and round-trip correctly...")
+        for tool, original_name in zip(tools, problematic_names):
+            print(f"  '{original_name}' ({len(original_name)} chars) -> '{tool.name}' ({len(tool.name)} chars)")
+            assert len(tool.name) <= 64, f"Truncated name '{tool.name}' should be <= 64 chars"
+            assert get_original_tool_name(tool.name) == original_name, (
+                f"get_original_tool_name('{tool.name}') should restore '{original_name}'"
+            )
 
 
 # ==================================================================================================

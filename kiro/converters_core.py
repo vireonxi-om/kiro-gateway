@@ -30,6 +30,7 @@ The core layer provides a unified interface that API-specific adapters use
 to convert their formats to Kiro API format.
 """
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -557,46 +558,56 @@ def process_tools_with_long_descriptions(
     return processed_tools if processed_tools else None, tool_documentation
 
 
+# Global mapping for tool name truncation (short_name -> original_name).
+# Populated by validate_tool_names() and consumed by get_original_tool_name()
+# so responses can be translated back to the name Claude Code originally sent.
+_tool_name_map: Dict[str, str] = {}
+
+
+def _shorten_tool_name(name: str) -> str:
+    """Shorten a tool name to fit the 64-char Kiro API limit using a hash suffix."""
+    if len(name) <= 64:
+        return name
+    # Keep first 56 chars + underscore + 7-char MD5 hash for uniqueness
+    h = hashlib.md5(name.encode()).hexdigest()[:7]
+    return name[:56] + "_" + h
+
+
+def get_original_tool_name(short_name: str) -> str:
+    """Reverse-map a shortened tool name back to the original, if it was truncated."""
+    return _tool_name_map.get(short_name, short_name)
+
+
 def validate_tool_names(tools: Optional[List[UnifiedTool]]) -> None:
     """
-    Validates tool names against Kiro API 64-character limit.
-    
-    Logs WARNING for each problematic tool and raises ValueError
-    with complete list of violations.
-    
+    Truncates tool names that exceed the Kiro API 64-character limit.
+
+    Instead of rejecting requests outright, long names are deterministically
+    shortened (first 56 chars + '_' + 7-char MD5 hash) and a reverse mapping
+    is stored so downstream response converters can restore the original
+    name before it reaches Claude Code / the client.
+
     Args:
-        tools: List of tools to validate
-    
-    Raises:
-        ValueError: If any tool name exceeds 64 characters
-    
+        tools: List of tools to validate/fix. Mutated in place: `tool.name`
+            is rewritten to the shortened form when it exceeds 64 characters.
+
     Example:
         >>> validate_tool_names([UnifiedTool(name="short_name", description="test")])
-        # No error
-        >>> validate_tool_names([UnifiedTool(name="a" * 70, description="test")])
-        # Raises ValueError with detailed message
+        # No change
+        >>> t = UnifiedTool(name="a" * 70, description="test")
+        >>> validate_tool_names([t])
+        >>> len(t.name) <= 64
+        True
     """
     if not tools:
         return
-    
-    problematic_tools = []
+
     for tool in tools:
         if len(tool.name) > 64:
-            problematic_tools.append((tool.name, len(tool.name)))
-    
-    if problematic_tools:
-        # Build detailed error message for client (no logging here - routes will log)
-        tool_list = "\n".join([
-            f"  - '{name}' ({length} characters)"
-            for name, length in problematic_tools
-        ])
-        
-        raise ValueError(
-            f"Tool name(s) exceed Kiro API limit of 64 characters:\n"
-            f"{tool_list}\n\n"
-            f"Solution: Use shorter tool names (max 64 characters).\n"
-            f"Example: 'get_user_data' instead of 'get_authenticated_user_profile_data_with_extended_information_about_it'"
-        )
+            short = _shorten_tool_name(tool.name)
+            _tool_name_map[short] = tool.name
+            logger.info(f"Truncated tool name '{tool.name}' -> '{short}'")
+            tool.name = short
 
 
 def convert_tools_to_kiro_format(tools: Optional[List[UnifiedTool]]) -> List[Dict[str, Any]]:
