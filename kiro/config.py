@@ -576,17 +576,6 @@ KIRO_MAX_PAYLOAD_BYTES: int = int(os.getenv("KIRO_MAX_PAYLOAD_BYTES", "600000"))
 AUTO_TRIM_PAYLOAD: bool = os.getenv("AUTO_TRIM_PAYLOAD", "false").lower() in ("true", "1", "yes")
 
 # ==================================================================================================
-# WebSearch Settings (MCP Tool Emulation)
-# ==================================================================================================
-
-# Enable web_search tool auto-injection (default: true)
-# When enabled, web_search is automatically added as a tool for MCP emulation (Path B)
-# Model decides whether to use it or not
-#
-# Note: Native Anthropic server-side tools (Path A) work ALWAYS, regardless of this setting
-WEB_SEARCH_ENABLED: bool = os.getenv("WEB_SEARCH_ENABLED", "true").lower() in ("true", "1", "yes")
-
-# ==================================================================================================
 # Account System Settings
 # ==================================================================================================
 
