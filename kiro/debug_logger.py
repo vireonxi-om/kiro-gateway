@@ -120,7 +120,7 @@ class DebugLogger:
         # Format: time | level | module:function:line | message
         self._loguru_sink_id = logger.add(
             self._app_logs_buffer,
-            format="{time:YYYY-MM-DD HH:mm:ss.SSS} | {level: <8} | {name}:{function}:{line} | {message}",
+            format="{time:YYYY-MM-DD hh:mm:ss.SSS A} | {level: <8} | {name}:{function}:{line} | {message}",
             level="DEBUG",  # Capture all levels from DEBUG and above
             colorize=False,  # No ANSI colors in file
             # No filter - capture ALL logs during request processing

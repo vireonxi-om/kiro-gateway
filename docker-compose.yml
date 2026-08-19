@@ -6,6 +6,7 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: kiro-gateway
+    user: "1000:1000"
     ports:
       - "8000:8000"
     environment:
@@ -77,14 +78,6 @@ services:
     
     # Resource limits (recommended for production)
     # Adjust based on your workload and available resources
-    deploy:
-      resources:
-        limits:
-          cpus: '2'        # Maximum CPU cores (streaming can be CPU-intensive)
-          memory: 1G       # Maximum memory (sufficient for FastAPI + streaming)
-        reservations:
-          cpus: '0.5'      # Minimum guaranteed CPU
-          memory: 256M     # Minimum guaranteed memory
 
 networks:
   default:

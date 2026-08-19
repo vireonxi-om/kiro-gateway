@@ -632,11 +632,12 @@ class TestFallbackModelsIntegration:
         resolver = ModelResolver(cache=cache, hidden_models={})
         
         print("\nAction: Testing normalization with dash format...")
-        # Test that dash format (claude-opus-4-5) is normalized and found
+        # Test that dash format (claude-opus-4-8) is normalized and found.
+        # Uses a model actually present in FALLBACK_MODELS (updated 2026-07-16
+        # to match Om's AWS-console-approved model list: claude-sonnet-5,
+        # claude-opus-4.8, gpt-5.6-sol/terra/luna only).
         test_cases = [
-            ("claude-opus-4-5", "claude-opus-4.5"),  # Dash → Dot
-            ("claude-sonnet-4-5", "claude-sonnet-4.5"),  # Dash → Dot
-            ("claude-haiku-4-5", "claude-haiku-4.5"),  # Dash → Dot
+            ("claude-opus-4-8", "claude-opus-4.8"),  # Dash → Dot
         ]
         
         for input_name, expected_normalized in test_cases:
