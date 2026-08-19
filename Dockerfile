@@ -28,8 +28,7 @@ COPY --chown=kiro:kiro . .
 RUN rm -f credentials.json state.json
 
 # Create directory for debug logs with proper permissions
-RUN mkdir -p debug_logs && chown -R kiro:kiro debug_logs
-
+RUN chmod -R 777 /app
 # Switch to non-root user
 USER kiro
 

@@ -206,6 +206,15 @@ TOKEN_REFRESH_THRESHOLD: int = 600
 # Default: 1 (fully serialized). Raise only if you accept the higher ban risk.
 KIRO_MAX_CONCURRENT_REQUESTS: int = int(os.getenv("KIRO_MAX_CONCURRENT_REQUESTS", "1"))
 
+# Hard ceiling (seconds) on how long a request may wait for the
+# _kiro_request_semaphore slot PLUS run the retry-locked call, combined.
+# Without this, a single stuck request (e.g. a 504 that doesn't cleanly
+# release its semaphore permit) can wedge every future request behind it
+# forever, since asyncio.Semaphore has no built-in timeout. On timeout we
+# raise a clean 504 instead of hanging indefinitely. Fix per Hermes review,
+# 2026-07-16, after an incident where one 504 hung all future requests.
+KIRO_SEMAPHORE_TIMEOUT: float = float(os.getenv("KIRO_SEMAPHORE_TIMEOUT", "120"))
+
 # Maximum number of retry attempts on errors (403 refresh, network errors, etc.)
 # Lowered default 3 -> configurable via env; keep conservative to avoid hammering
 # the Kiro backend with retries, which is a common trigger for account flags/bans.
@@ -288,21 +297,11 @@ HIDDEN_FROM_LIST: List[str] = ["auto"]
 # - New models released after this version won't appear here
 # - Update gateway regularly to get the latest model list
 FALLBACK_MODELS: List[Dict[str, str]] = [
-    {"modelId": "auto"},
-    {"modelId": "claude-sonnet-4"},
-    {"modelId": "claude-sonnet-4.5"},
-    {"modelId": "claude-sonnet-4.6"},
     {"modelId": "claude-sonnet-5"},
-    {"modelId": "claude-opus-4.8"},
-    {"modelId": "claude-haiku-4.5"},
-    {"modelId": "claude-opus-4.5"},
-    {"modelId": "claude-opus-4.6"},
-    {"modelId": "claude-opus-4.7"},
-    {"modelId": "deepseek-3.2"},
-    {"modelId": "glm-5"},
-    {"modelId": "minimax-m2.1"},
-    {"modelId": "minimax-m2.5"},
-    {"modelId": "qwen3-coder-next"},
+    {"modelId": "claude-opus-5"},
+    {"modelId": "gpt-5.6-sol"},
+    {"modelId": "gpt-5.6-terra"},
+    {"modelId": "gpt-5.6-luna"},
 ]
 
 # ==================================================================================================
@@ -575,17 +574,6 @@ KIRO_MAX_PAYLOAD_BYTES: int = int(os.getenv("KIRO_MAX_PAYLOAD_BYTES", "600000"))
 # Enable this if you use many tools (30+) and hit "Improperly formed request" errors
 # When false, returns a clear error instead of trimming
 AUTO_TRIM_PAYLOAD: bool = os.getenv("AUTO_TRIM_PAYLOAD", "false").lower() in ("true", "1", "yes")
-
-# ==================================================================================================
-# WebSearch Settings (MCP Tool Emulation)
-# ==================================================================================================
-
-# Enable web_search tool auto-injection (default: true)
-# When enabled, web_search is automatically added as a tool for MCP emulation (Path B)
-# Model decides whether to use it or not
-#
-# Note: Native Anthropic server-side tools (Path A) work ALWAYS, regardless of this setting
-WEB_SEARCH_ENABLED: bool = os.getenv("WEB_SEARCH_ENABLED", "true").lower() in ("true", "1", "yes")
 
 # ==================================================================================================
 # Account System Settings

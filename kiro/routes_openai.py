@@ -29,6 +29,8 @@ Contains all API endpoints:
 import json
 from datetime import datetime, timezone
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, Security
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.security import APIKeyHeader
@@ -51,8 +53,6 @@ from kiro.converters_openai import build_kiro_payload
 from kiro.streaming_openai import stream_kiro_to_openai, collect_stream_response, stream_with_first_token_retry
 from kiro.http_client import KiroHttpClient
 from kiro.utils import generate_conversation_id
-from kiro.config import WEB_SEARCH_ENABLED
-from kiro.mcp_tools import handle_native_web_search
 
 # Import debug_logger
 try:
@@ -63,27 +63,38 @@ except ImportError:
 
 # --- Security scheme ---
 api_key_header = APIKeyHeader(name="Authorization", auto_error=False)
+# Also accept x-api-key (Anthropic-style clients probe /v1/models with this
+# header even in OpenAI-mode setups, e.g. Hermes's model-picker verification).
+anthropic_style_key_header = APIKeyHeader(name="x-api-key", auto_error=False)
 
 
-async def verify_api_key(auth_header: str = Security(api_key_header)) -> bool:
+async def verify_api_key(
+    auth_header: str = Security(api_key_header),
+    x_api_key: Optional[str] = Security(anthropic_style_key_header),
+) -> bool:
     """
-    Verify API key in Authorization header.
-    
-    Expects format: "Bearer {PROXY_API_KEY}"
-    
+    Verify API key in Authorization or x-api-key header.
+
+    Expects "Authorization: Bearer {PROXY_API_KEY}" (OpenAI-style) or
+    "x-api-key: {PROXY_API_KEY}" (Anthropic-style, for clients that probe
+    this endpoint using the same auth as /v1/messages).
+
     Args:
         auth_header: Authorization header value
-    
+        x_api_key: x-api-key header value
+
     Returns:
         True if key is valid
-    
+
     Raises:
         HTTPException: 401 if key is invalid or missing
     """
-    if not auth_header or auth_header != f"Bearer {PROXY_API_KEY}":
-        logger.warning("Access attempt with invalid API key.")
-        raise HTTPException(status_code=401, detail="Invalid or missing API Key")
-    return True
+    if auth_header and auth_header == f"Bearer {PROXY_API_KEY}":
+        return True
+    if x_api_key and x_api_key == PROXY_API_KEY:
+        return True
+    logger.warning("Access attempt with invalid API key.")
+    raise HTTPException(status_code=401, detail="Invalid or missing API Key")
 
 
 # --- Router ---
@@ -232,44 +243,6 @@ async def chat_completions(request: Request, request_data: ChatCompletionRequest
     if tool_results_modified > 0 or content_notices_added > 0:
         request_data.messages = modified_messages
         logger.info(f"Truncation recovery: modified {tool_results_modified} tool_result(s), added {content_notices_added} content notice(s)")
-    
-    # ==============================================================================
-    # WebSearch Support - Path B: Auto-Injection (MCP Tool Emulation)
-    # ==============================================================================
-    
-    # Auto-inject web_search tool if enabled (Path B - MCP emulation)
-    if WEB_SEARCH_ENABLED:
-        if request_data.tools is None:
-            request_data.tools = []
-        
-        # Check if web_search already exists
-        has_ws = any(
-            getattr(tool, "type", None) == "function" and
-            getattr(getattr(tool, "function", None), "name", None) == "web_search"
-            for tool in request_data.tools
-        )
-        
-        if not has_ws:
-            from kiro.models_openai import Tool, ToolFunction
-            web_search_tool = Tool(
-                type="function",
-                function=ToolFunction(
-                    name="web_search",
-                    description="Search the web for current information. Use when you need up-to-date data from the internet.",
-                    parameters={
-                        "type": "object",
-                        "properties": {
-                            "query": {
-                                "type": "string",
-                                "description": "Search query"
-                            }
-                        },
-                        "required": ["query"]
-                    }
-                )
-            )
-            request_data.tools.append(web_search_tool)
-            logger.debug("Auto-injected web_search tool for MCP emulation (Path B)")
     
     # ==============================================================================
     # Account System: Account System Failover or Legacy Mode

@@ -44,6 +44,7 @@ from kiro.config import (
     FIRST_TOKEN_MAX_RETRIES,
     STREAMING_READ_TIMEOUT,
     KIRO_MAX_CONCURRENT_REQUESTS,
+    KIRO_SEMAPHORE_TIMEOUT,
 )
 from kiro.auth import KiroAuthManager
 from kiro.utils import get_kiro_headers
@@ -225,6 +226,42 @@ class KiroHttpClient:
         # parallel; this only prevents them from firing simultaneous *new*
         # requests/retries at the backend. Raise KIRO_MAX_CONCURRENT_REQUESTS
         # if even this narrower serialization isn't worth the queuing delay.
+        #
+        # Hard ceiling on acquiring the semaphore AND running the retry-locked
+        # call, combined (KIRO_SEMAPHORE_TIMEOUT, default 120s). Without this,
+        # a single stuck request (e.g. one whose retry loop never returns after
+        # a 504) can wedge the semaphore forever, hanging every future request
+        # behind it. On timeout we fail fast with a 504 instead. Added after a
+        # live incident (2026-07-16): one 504 from the Kiro backend caused all
+        # subsequent requests to hang indefinitely while /health and
+        # /v1/models kept working (they don't touch this semaphore).
+        try:
+            return await asyncio.wait_for(
+                self._acquire_and_request(method, url, json_data, params, stream),
+                timeout=KIRO_SEMAPHORE_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            logger.error(
+                f"Kiro backend request queue timed out after {KIRO_SEMAPHORE_TIMEOUT}s "
+                f"(semaphore wait + retry-locked call combined)"
+            )
+            raise HTTPException(
+                status_code=504,
+                detail=f"Kiro backend request queue timed out after {KIRO_SEMAPHORE_TIMEOUT}s",
+            )
+
+    async def _acquire_and_request(
+        self,
+        method: str,
+        url: str,
+        json_data: Optional[dict] = None,
+        params: Optional[dict] = None,
+        stream: bool = False
+    ) -> httpx.Response:
+        """Acquires _kiro_request_semaphore, then runs the retry-locked call.
+        Split out from request_with_retry so the combined wait can be bounded
+        by asyncio.wait_for (see KIRO_SEMAPHORE_TIMEOUT).
+        """
         async with _kiro_request_semaphore:
             return await self._request_with_retry_locked(method, url, json_data, params, stream)
 
@@ -280,11 +317,18 @@ class KiroHttpClient:
                 # 403 - token expired, refresh and retry
                 if response.status_code == 403:
                     logger.warning(f"Received 403, refreshing token (attempt {attempt + 1}/{MAX_RETRIES})")
+                    try:
+                        await response.aclose()
+                    except Exception:
+                        pass
                     await self.auth_manager.force_refresh()
                     continue
                 
                 # 429 - rate limit, wait and retry
                 if response.status_code == 429:
+                    # Note: we intentionally do NOT aclose() here - last_response
+                    # is kept in case retries are exhausted, so the caller can
+                    # still read its body/status (see "exhausted" handling below).
                     last_response = response  # Сохраняем для возврата после exhaustion
                     delay = BASE_RETRY_DELAY * (2 ** attempt)
                     logger.warning(f"Received 429, waiting {delay}s (attempt {attempt + 1}/{max_retries})")
@@ -293,6 +337,9 @@ class KiroHttpClient:
                 
                 # 5xx - server error, wait and retry
                 if 500 <= response.status_code < 600:
+                    # Note: we intentionally do NOT aclose() here - last_response
+                    # is kept in case retries are exhausted, so the caller can
+                    # still read its body/status (see "exhausted" handling below).
                     last_response = response  # Сохраняем для возврата после exhaustion
                     delay = BASE_RETRY_DELAY * (2 ** attempt)
                     logger.warning(f"Received {response.status_code}, waiting {delay}s (attempt {attempt + 1}/{max_retries})")
